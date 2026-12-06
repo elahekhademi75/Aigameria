@@ -145,11 +145,18 @@ function normalizeResponse(response) {
   return { text, media };
 }
 
+// A readable title from the file name. Ids and hashes are dropped; when
+// little readable text is left, the host name stands in for the title.
 function titleFromUrl(url) {
   try {
-    const path = new URL(url, window.location.href).pathname;
-    const name = decodeURIComponent(path.split('/').filter(Boolean).pop() ?? '');
-    return name.replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ').slice(0, 64) || 'Media';
+    const parsed = new URL(url, window.location.href);
+    const name = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '');
+    const words = name
+      .replace(/\.[a-z0-9]+$/i, '')
+      .split(/[-_\s]+/)
+      .filter((w) => /[a-z]/i.test(w) && !/\d{4,}/.test(w) && !/^[a-f0-9]{8,}$/i.test(w));
+    if (words.length >= 2) return words.join(' ').slice(0, 64);
+    return parsed.hostname.replace(/^www\./, '') || 'Media';
   } catch {
     return 'Media';
   }

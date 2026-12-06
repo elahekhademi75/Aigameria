@@ -102,11 +102,15 @@ function boot() {
 
 // ----------------------------------------------------------------------- chat
 
+// Activity states never overwrite a media display that is still on screen:
+// the display's own state (playing, paused, image) stays until it changes.
+const canShowActivity = () => !mic && (!morph || morph.mode === 'core');
+
 adapter.on('thinking', () => {
-  if (!mic) state.set(AIState.THINKING);
+  if (canShowActivity()) state.set(AIState.THINKING);
 });
 adapter.on('processing', () => {
-  if (!mic) state.set(AIState.PROCESSING);
+  if (canShowActivity()) state.set(AIState.PROCESSING);
 });
 adapter.on('response', async (response) => {
   if (response.media) {

@@ -40,7 +40,9 @@ void main() {
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
   gl_PointSize = aSize * (1.0 + uEnergy * 0.3) * (46.0 / max(-mv.z, 0.1));
-  vAlpha = (0.12 + 0.28 * abs(sin(t * 0.9 + aSeed * 17.0))) * (1.0 - 0.3 * m);
+  // Once formed, the display keeps only a faint trace of particles on its
+  // edge, so the outline reads as glass instead of fuzz.
+  vAlpha = (0.12 + 0.28 * abs(sin(t * 0.9 + aSeed * 17.0))) * (1.0 - 0.75 * m);
 }
 `;
 
