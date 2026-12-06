@@ -11,6 +11,9 @@ uniform float uEnergy;
 uniform float uAudio;
 uniform float uRound;
 uniform vec3 uFrame;
+uniform float uFlat;
+
+const float LOGO_HALF = 0.9;
 
 varying vec3 vNormalW;
 varying vec3 vViewDirW;
@@ -80,6 +83,17 @@ float frameRadius(vec3 dir, vec3 h, float n) {
   return pow(s, -1.0 / n);
 }
 
+// Flat logo plate: each direction is squeezed onto a squircle outline, so the
+// plate keeps evenly spread vertices and its rim is the plate's outline.
+vec3 logoShape(vec3 dir) {
+  float L = length(dir.xy);
+  vec2 u = L > 1e-5 ? dir.xy / L : vec2(1.0, 0.0);
+  const float n = 5.0;
+  float c = pow(abs(u.x), n) + pow(abs(u.y), n);
+  float r = LOGO_HALF * pow(max(c, 1e-4), -1.0 / n);
+  return vec3(u * r * L, dir.z * 0.09);
+}
+
 vec3 coreShape(vec3 dir) {
   float t = uTime;
 
@@ -103,7 +117,8 @@ vec3 coreShape(vec3 dir) {
   tf += trans * 0.012 * sin(dir.y * 8.0 + t * 6.0);
   vec3 frame = dir * tf;
 
-  return mix(blob, frame, smoothstep(0.0, 1.0, uMorph));
+  vec3 shape = mix(blob, frame, smoothstep(0.0, 1.0, uMorph));
+  return mix(shape, logoShape(dir), uFlat);
 }
 
 void main() {
@@ -144,6 +159,10 @@ uniform float uPrep;
 uniform float uEnergy;
 uniform float uAudio;
 uniform float uError;
+uniform sampler2D uLogoMask;
+uniform sampler2D uLogoBlur;
+uniform float uLogoCut;
+const float LOGO_HALF = 0.9;
 uniform vec2 uMediaHalf;
 uniform vec3 uDeep;
 uniform vec3 uMid;
@@ -159,6 +178,16 @@ varying float vVein;
 varying float vBlend;
 
 void main() {
+  // Cut the logo out of the plate. Outside the logo nothing is drawn, so
+  // the background shows through, on both faces of the plate.
+  vec2 luv = vFramePos.xy / (2.0 * LOGO_HALF) + 0.5;
+  float mS = texture2D(uLogoMask, luv).a;
+  float mB = texture2D(uLogoBlur, luv).a;
+  if (uLogoCut > 0.0) {
+    float thr = uLogoCut * 0.5;
+    if (smoothstep(thr - 0.06, thr + 0.06, mS) < 0.01) discard;
+  }
+
   vec3 N = normalize(vNormalW);
   vec3 V = normalize(vViewDirW);
   float ndv = clamp(dot(N, V), 0.0, 1.0);
@@ -207,6 +236,10 @@ void main() {
 
   // Error is a restrained ember, not a red strobe.
   col = mix(col, vec3(0.34, 0.1, 0.07) + col * 0.6, uError * 0.65);
+
+  // Logo edge: a bright line just inside the cut, blurred mask as the guide.
+  float edge = (1.0 - smoothstep(0.5, 0.92, mB)) * uLogoCut;
+  col += uHigh * (edge * 0.6 + uLogoCut * 0.06);
 
   gl_FragColor = vec4(col, 1.0);
 }

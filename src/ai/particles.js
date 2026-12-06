@@ -24,6 +24,7 @@ export function createParticleSystem({ count = 900, sharedUniforms }) {
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
   geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+  geometry.setAttribute('aLogo', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
 
   const uniforms = {
     uTime: sharedUniforms.uTime,
@@ -31,6 +32,8 @@ export function createParticleSystem({ count = 900, sharedUniforms }) {
     uPrep: sharedUniforms.uPrep,
     uEnergy: sharedUniforms.uEnergy,
     uFrame: sharedUniforms.uFrame,
+    uLogo: sharedUniforms.uLogo,
+    uLogoCut: sharedUniforms.uLogoCut,
     uColor: { value: new THREE.Color(0x9fe9ff) },
     uOpacity: { value: 1 },
   };
@@ -52,6 +55,12 @@ export function createParticleSystem({ count = 900, sharedUniforms }) {
   return {
     points,
     uniforms,
+    count,
+    setLogoTargets(targets) {
+      const attr = geometry.getAttribute('aLogo');
+      attr.array.set(targets.subarray(0, attr.array.length));
+      attr.needsUpdate = true;
+    },
     setCount(n) {
       geometry.setDrawRange(0, Math.max(0, Math.min(n, count)));
     },

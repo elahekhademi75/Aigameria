@@ -6,6 +6,7 @@ import { AIAnimationState, AIState } from './ai/animation-state.js';
 import { PerformanceManager } from './ai/performance.js';
 import { AigameriaAdapter } from './chat/aigameria-adapter.js';
 import { MediaHud } from './ui/media-hud.js';
+import { LogoCycle } from './ai/logo-cycle.js';
 
 THREE.ColorManagement.enabled = false;
 
@@ -21,6 +22,7 @@ const langSel = document.getElementById('lang');
 const muteBtn = document.getElementById('mute');
 const listenBtn = document.getElementById('listen');
 const speakBtn = document.getElementById('speak');
+const logoBtn = document.getElementById('logo');
 const lightbox = document.getElementById('lightbox');
 const lightboxInner = document.getElementById('lightboxInner');
 const lightboxClose = document.getElementById('lightboxClose');
@@ -32,6 +34,7 @@ let scene = null;
 let mediaFrame = null;
 let morph = null;
 let hud = null;
+let logoCycle = null;
 
 let preset = 'tide';
 let muted = false;
@@ -60,6 +63,14 @@ function boot() {
       renderer: scene.renderer,
     });
     morph = new MorphController({ scene, mediaFrame, state, reducedMotion: reduced });
+    logoCycle = new LogoCycle({
+      scene,
+      particles: scene.particles,
+      onChange: (label) => {
+        statusText.textContent = label ? `Logo · ${label}` : state.label;
+        syncLogoButton();
+      },
+    });
 
     hud = new MediaHud({
       root: document.getElementById('mediaHud'),
@@ -74,6 +85,7 @@ function boot() {
     scene.onFrame = (dt) => {
       morph.setMicLevel(mic ? readMic() : 0);
       morph.update(dt, { speechLevel: speechLevel() });
+      logoCycle.update(dt);
       if (++hudFrame % 2 === 0) hud.sync(mediaFrame.getScreenRect(), mediaFrame.describe());
     };
 
@@ -113,6 +125,7 @@ adapter.on('processing', () => {
   if (canShowActivity()) state.set(AIState.PROCESSING);
 });
 adapter.on('response', async (response) => {
+  if (logoCycle?.isOn) logoCycle.stop();
   if (response.media) {
     if (response.text) captionEl.textContent = response.text;
     else {
@@ -306,6 +319,28 @@ function readMic() {
 
 listenBtn.addEventListener('click', toggleMic);
 
+// ------------------------------------------------------------------------ logos
+
+function syncLogoButton() {
+  if (!logoBtn) return;
+  const on = !!logoCycle?.isOn;
+  logoBtn.classList.toggle('is-on', on);
+  logoBtn.setAttribute('aria-pressed', String(on));
+  logoBtn.textContent = on ? 'Core' : 'Logos';
+}
+
+function toggleLogos() {
+  if (!logoCycle) return;
+  if (!logoCycle.isOn && morph && (morph.mode !== 'core' || morph.phase !== 'idle')) {
+    notify('Close the media first to show logos.');
+    return;
+  }
+  if (logoCycle.isOn) logoCycle.stop();
+  else logoCycle.start();
+}
+
+logoBtn.addEventListener('click', toggleLogos);
+
 // -------------------------------------------------------------------- lightbox
 
 function openLightbox(asset) {
@@ -412,7 +447,10 @@ window.Aigameria = {
   state,
   submit: (text) => adapter.submit(text),
   sendText: (text) => speak(text),
-  presentMedia: (media) => morph?.presentMedia(media) ?? Promise.resolve(false),
+  presentMedia: (media) => {
+    logoCycle?.stop();
+    return morph?.presentMedia(media) ?? Promise.resolve(false);
+  },
   dismissMedia: () => morph?.dismiss(),
   setPalette: (name) => scene?.setPalette(name),
 };

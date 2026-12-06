@@ -10,6 +10,9 @@ uniform float uMorph;
 uniform float uPrep;
 uniform vec3 uFrame;
 uniform float uEnergy;
+uniform float uLogo;
+uniform float uLogoCut;
+attribute vec3 aLogo;
 
 varying float vAlpha;
 
@@ -37,12 +40,16 @@ void main() {
   vec3 p = mix(orbit, edge, m);
   p.y += m * sin(t * 0.6 + aSeed * 20.0) * 0.03;
 
+  // In logo mode the particles settle on the logo's outline.
+  float lg = smoothstep(0.0, 1.0, uLogo);
+  p = mix(p, aLogo, lg);
+
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
   gl_PointSize = aSize * (1.0 + uEnergy * 0.3) * (46.0 / max(-mv.z, 0.1));
   // Once formed, the display keeps only a faint trace of particles on its
   // edge, so the outline reads as glass instead of fuzz.
-  vAlpha = (0.12 + 0.28 * abs(sin(t * 0.9 + aSeed * 17.0))) * (1.0 - 0.75 * m);
+  vAlpha = (0.12 + 0.28 * abs(sin(t * 0.9 + aSeed * 17.0))) * (1.0 - 0.75 * m) * mix(1.0, 2.4, lg) * mix(1.0, 0.3, lg * (1.0 - uLogoCut));
 }
 `;
 
