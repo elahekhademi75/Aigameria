@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Cinematic AI Avatars</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --glass: rgba(255, 255, 255, 0.08);
+      --glass-border: rgba(255, 255, 255, 0.18);
+      --text: #f4f1ea;
+      --muted: rgba(244, 241, 234, 0.6);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(120% 90% at 50% 0%, #2b2a28 0%, #111010 70%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #stage { position: fixed; inset: 0; }
+    #stage canvas { display: block; width: 100%; height: 100%; }
+    #ui {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .glass {
+      background: var(--glass);
+      border: 1px solid var(--glass-border);
+      backdrop-filter: blur(24px) saturate(160%);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      border-radius: 22px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+    }
+    #status {
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    #caption {
+      max-width: 560px;
+      width: 100%;
+      min-height: 56px;
+      padding: 14px 18px;
+      font-size: 15px;
+      line-height: 1.45;
+      text-align: center;
+    }
+    #caption:empty::before {
+      content: "Type something and the avatar will speak it.";
+      color: var(--muted);
+    }
+    #controls {
+      width: 100%;
+      max-width: 560px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .seg {
+      display: flex;
+      flex: 1;
+      padding: 3px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.25);
+    }
+    .seg button {
+      flex: 1;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 10px;
+      border-radius: 999px;
+      font: inherit;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .seg button.on { background: rgba(255, 255, 255, 0.16); color: var(--text); }
+    select {
+      font: inherit;
+      font-size: 14px;
+      background: rgba(0, 0, 0, 0.25);
+      color: var(--text);
+      border: 1px solid var(--glass-border);
+      border-radius: 12px;
+      padding: 8px 10px;
+    }
+    textarea {
+      width: 100%;
+      height: 64px;
+      resize: none;
+      font: inherit;
+      font-size: 16px;
+      background: rgba(0, 0, 0, 0.25);
+      color: var(--text);
+      border: 1px solid var(--glass-border);
+      border-radius: 14px;
+      padding: 10px 12px;
+    }
+    .action {
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      border: 0;
+      border-radius: 12px;
+      padding: 10px 16px;
+      background: #f4f1ea;
+      color: #111;
+      cursor: pointer;
+    }
+    .action.ghost {
+      background: rgba(255, 255, 255, 0.12);
+      color: var(--text);
+      border: 1px solid var(--glass-border);
+    }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <div id="ui">
+    <div id="status">Idle</div>
+    <div id="caption" class="glass"></div>
+    <div id="controls" class="glass">
+      <div class="row">
+        <div class="seg" id="avatarSeg">
+          <button data-avatar="female" class="on">Female</button>
+          <button data-avatar="male">Male</button>
+        </div>
+        <select id="lang">
+          <option value="en-US">English</option>
+          <option value="fa-IR">فارسی</option>
+        </select>
+      </div>
+      <textarea id="text" dir="auto" placeholder="Type a message…"></textarea>
+      <div class="row">
+        <button class="action ghost" id="mute">Mute</button>
+        <button class="action" id="speak" style="flex: 1">Speak</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from './vendor/three/three.module.js';
+
+    const CHARS_PER_SEC = 13;
+
+    const PRESETS = {
+      female: { skin: 0xe2b99c, hair: 0x3a2619, longHair: true, jacket: 0x2a3140, shirt: 0xeee8df, tie: null, eye: 0x4a3322, pitch: 1.1 },
+      male: { skin: 0xc9977a, hair: 0x1f1b18, longHair: false, jacket: 0x1c2029, shirt: 0xe9e9e6, tie: 0x6b2c2c, eye: 0x2e2a24, pitch: 0.9 },
+    };
+
+    const stage = document.getElementById('stage');
+    const captionEl = document.getElementById('caption');
+    const statusEl = document.getElementById('status');
+    const textEl = document.getElementById('text');
+    const langSel = document.getElementById('lang');
+    const muteBtn = document.getElementById('mute');
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    stage.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
+
+    scene.add(new THREE.HemisphereLight(0xfff3e4, 0x181614, 0.8));
+    const key = new THREE.DirectionalLight(0xfff0dc, 2.4);
+    key.position.set(-2, 2.5, 3);
+    scene.add(key);
+    const fill = new THREE.DirectionalLight(0xffffff, 0.5);
+    fill.position.set(2.5, 0.5, 3);
+    scene.add(fill);
+    const rim = new THREE.DirectionalLight(0xa9c4e8, 1.6);
+    rim.position.set(2.5, 2.5, -2.5);
+    scene.add(rim);
+
+    function material(color, roughness = 0.6) {
+      return new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
+    }
+
+    function mesh(geo, mat, x = 0, y = 0, z = 0) {
+      const o = new THREE.Mesh(geo, mat);
+      o.position.set(x, y, z);
+      return o;
+    }
+
+    // Procedural presenter: head, hair, face features, jacket, shirt and arms.
+    function buildAvatar(kind) {
+      const p = PRESETS[kind];
+      const m = {
+        skin: material(p.skin, 0.5),
+        hair: material(p.hair, 0.45),
+        cloth: material(p.jacket, 0.8),
+        shirt: material(p.shirt, 0.7),
+        eyeWhite: material(0xf1eee8, 0.25),
+        iris: material(p.eye, 0.3),
+        lip: material(0x9a5a52, 0.45),
+        mouthIn: material(0x2a0e0f, 0.7),
+      };
+      const root = new THREE.Group();
+
+      // Torso, shirt and tie
+      const torso = mesh(new THREE.CapsuleGeometry(0.42, 0.7, 8, 24), m.cloth, 0, -0.95);
+      torso.scale.set(1.35, 1, 0.8);
+      root.add(torso);
+      root.add(mesh(new THREE.BoxGeometry(0.3, 0.9, 0.04), m.shirt, 0, -0.85, 0.33));
+      if (p.tie) root.add(mesh(new THREE.BoxGeometry(0.07, 0.55, 0.03), material(p.tie, 0.5), 0, -0.75, 0.36));
+      root.add(mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.4, 20), m.skin, 0, 0));
+
+      // Head pivot sits at the neck so nods and idle turns read naturally
+      const pivot = new THREE.Group();
+      pivot.position.set(0, 0.12, 0);
+      root.add(pivot);
+
+      const head = mesh(new THREE.SphereGeometry(0.3, 48, 32), m.skin, 0, 0.3);
+      head.scale.set(0.88, 1.08, 0.95);
+      pivot.add(head);
+      pivot.add(mesh(new THREE.SphereGeometry(0.035, 16, 12), m.skin, 0, 0.2, 0.27));
+
+      // Hair
+      const cap = mesh(new THREE.SphereGeometry(0.315, 40, 24, 0, Math.PI * 2, 0, Math.PI * 0.42), m.hair, 0, 0.36, -0.01);
+      cap.scale.set(0.9, 1.04, 0.98);
+      pivot.add(cap);
+      if (p.longHair) {
+        const back = mesh(new THREE.CapsuleGeometry(0.26, 0.45, 8, 16), m.hair, 0, 0.05, -0.1);
+        back.scale.set(1, 1, 0.75);
+        pivot.add(back);
+      }
+
+      // Eyes (blink by squashing the eye group)
+      const eyes = [];
+      for (const side of [-1, 1]) {
+        const eye = new THREE.Group();
+        eye.position.set(side * 0.1, 0.33, 0.245);
+        eye.add(mesh(new THREE.SphereGeometry(0.042, 24, 16), m.eyeWhite));
+        const iris = mesh(new THREE.SphereGeometry(0.02, 20, 14), m.iris, 0, 0, 0.036);
+        iris.scale.z = 0.5;
+        eye.add(iris);
+        pivot.add(eye);
+        eyes.push(eye);
+      }
+
+      // Eyebrows
+      const brows = [-1, 1].map((side) => {
+        const brow = mesh(new THREE.BoxGeometry(0.1, 0.018, 0.03), m.hair, side * 0.1, 0.39, 0.26);
+        pivot.add(brow);
+        return brow;
+      });
+
+      // Mouth: lips plus an interior whose height follows the viseme opening
+      const mouth = new THREE.Group();
+      mouth.position.set(0, 0.17, 0.25);
+      const lips = mesh(new THREE.SphereGeometry(0.05, 24, 12), m.lip, 0, 0, -0.005);
+      lips.scale.set(1.6, 0.4, 0.5);
+      const mouthIn = mesh(new THREE.SphereGeometry(0.05, 24, 12), m.mouthIn, 0, 0, 0.003);
+      mouthIn.scale.set(1.3, 0.12, 0.4);
+      mouth.add(lips, mouthIn);
+      pivot.add(mouth);
+
+      // Arms: shoulder and elbow pivots, hands at the ends
+      const arms = {};
+      for (const side of [-1, 1]) {
+        const shoulder = new THREE.Group();
+        shoulder.position.set(side * 0.5, -0.5, 0);
+        shoulder.rotation.z = side * 0.08;
+        root.add(shoulder);
+        shoulder.add(mesh(new THREE.CapsuleGeometry(0.09, 0.4, 6, 12), m.cloth, 0, -0.25, 0));
+        const elbow = new THREE.Group();
+        elbow.position.y = -0.5;
+        shoulder.add(elbow);
+        elbow.add(mesh(new THREE.CapsuleGeometry(0.075, 0.38, 6, 12), m.cloth, 0, -0.23, 0));
+        const hand = mesh(new THREE.SphereGeometry(0.08, 16, 12), m.skin, 0, -0.52, 0.02);
+        hand.scale.set(0.85, 1.15, 0.6);
+        elbow.add(hand);
+        arms[side > 0 ? 'R' : 'L'] = { shoulder, elbow, side };
+      }
+
+      return { root, pivot, torso, eyes, brows, mouth, mouthIn, arms };
+    }
+
+    function disposeTree(root) {
+      root.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) o.material.dispose();
+      });
+    }
+
+    // Mouth opening estimated from the character being spoken
+    function openFor(ch) {
+      if (!ch || /[\s.,;:!?'"()\-،؛؟]/.test(ch)) return 0;
+      if (/[aeiou]|[اآوی]/i.test(ch)) return 0.9;
+      if (/[bmpf]/i.test(ch)) return 0.06;
+      return 0.4;
+    }
+
+    const lerp = (a, b, k) => a + (b - a) * k;
+
+    let avatar = null;
+    let avatarKind = 'female';
+    let speaking = false;
+    let spokenText = '';
+    let anchorIdx = 0;
+    let anchorTime = 0;
+    let utter = null;
+    let muted = false;
+    let mouthOpen = 0;
+    let gesture = 0;
+    let blinkStart = -10;
+    let nextBlink = 2;
+
+    function update(now, dt) {
+      const t = now / 1000;
+
+      // Speech timing: word boundaries re-anchor an estimate of the character being spoken
+      let mouthTarget = 0;
+      if (speaking && spokenText) {
+        const idx = Math.min(spokenText.length - 1, Math.floor(anchorIdx + ((now - anchorTime) / 1000) * CHARS_PER_SEC));
+        mouthTarget = openFor(spokenText[idx]);
+      }
+      mouthOpen = lerp(mouthOpen, mouthTarget, 1 - Math.exp(-dt * 18));
+      gesture = lerp(gesture, speaking ? 1 : 0, 1 - Math.exp(-dt * 1.5));
+
+      if (!avatar) return;
+      const a = avatar;
+
+      // Breathing and head: small nods while speaking, slow idle look otherwise
+      a.torso.scale.y = 1 + Math.sin(t * 1.5) * 0.005;
+      a.pivot.rotation.x = Math.sin(t * 4.5) * 0.03 * gesture;
+      a.pivot.rotation.y = Math.sin(t * 0.31) * 0.05;
+      a.pivot.rotation.z = Math.sin(t * 0.4) * 0.02;
+
+      // Blinking at random intervals
+      if (t >= nextBlink) {
+        blinkStart = t;
+        nextBlink = t + 2.5 + Math.random() * 3;
+      }
+      const bt = t - blinkStart;
+      const blink = bt < 0.2 ? Math.sin((bt / 0.2) * Math.PI) : 0;
+      for (const eye of a.eyes) eye.scale.y = 1 - 0.92 * blink;
+
+      // Subtle eyebrows, lifting a little while speaking
+      for (const brow of a.brows) brow.position.y = 0.39 + (speaking ? 0.006 : 0) + Math.sin(t * 0.6) * 0.002;
+
+      // Mouth
+      a.mouthIn.scale.y = 0.12 + mouthOpen * 0.2;
+      a.mouth.position.y = 0.17 - mouthOpen * 0.004;
+
+      // Arms: the right arm makes a small presenting gesture while speaking, the left rests
+      for (const key of ['L', 'R']) {
+        const arm = a.arms[key];
+        const g = arm.side > 0 ? gesture : 0;
+        arm.shoulder.rotation.x = -0.35 * g + Math.sin(t * 0.9 + arm.side) * 0.02;
+        arm.shoulder.rotation.z = arm.side * (0.08 + 0.22 * g);
+        arm.elbow.rotation.x = -0.85 * g + Math.sin(t * 1.3) * 0.05 * g;
+      }
+    }
+
+    function resize() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      renderer.setSize(w, h);
+      camera.aspect = w / h;
+      const portrait = camera.aspect < 0.8;
+      camera.position.set(0, 0, portrait ? 5 : 4);
+      camera.lookAt(0, portrait ? -0.35 : -0.05, 0);
+      camera.updateProjectionMatrix();
+    }
+
+    function setStatus(text) {
+      statusEl.textContent = text;
+    }
+
+    function setAvatar(kind) {
+      if (kind === avatarKind && avatar) return;
+      avatarKind = kind;
+      document.querySelectorAll('#avatarSeg button').forEach((b) => b.classList.toggle('on', b.dataset.avatar === kind));
+      window.speechSynthesis?.cancel();
+      speaking = false;
+      utter = null;
+      if (avatar) {
+        scene.remove(avatar.root);
+        disposeTree(avatar.root);
+      }
+      avatar = buildAvatar(kind);
+      scene.add(avatar.root);
+      setStatus(muted ? 'Muted' : 'Idle');
+    }
+
+    function speak(text) {
+      text = text.trim();
+      if (!text) return;
+      captionEl.textContent = text;
+      if (!('speechSynthesis' in window)) {
+        setStatus('Speech is not supported in this browser');
+        return;
+      }
+      window.speechSynthesis.cancel();
+      speaking = false;
+      if (muted) {
+        setStatus('Muted');
+        return;
+      }
+      spokenText = text;
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = langSel.value;
+      u.rate = 1;
+      u.pitch = PRESETS[avatarKind].pitch;
+      u.onstart = () => {
+        if (utter !== u) return;
+        speaking = true;
+        anchorIdx = 0;
+        anchorTime = performance.now();
+        setStatus('Speaking');
+      };
+      u.onboundary = (e) => {
+        if (utter === u && e.name === 'word') {
+          anchorIdx = e.charIndex;
+          anchorTime = performance.now();
+        }
+      };
+      const done = () => {
+        if (utter !== u) return;
+        speaking = false;
+        setStatus(muted ? 'Muted' : 'Idle');
+      };
+      u.onend = done;
+      u.onerror = done;
+      utter = u;
+      window.speechSynthesis.speak(u);
+      setStatus('Speaking');
+    }
+
+    document.getElementById('speak').addEventListener('click', () => speak(textEl.value));
+
+    muteBtn.addEventListener('click', () => {
+      muted = !muted;
+      muteBtn.textContent = muted ? 'Unmute' : 'Mute';
+      if (muted) {
+        window.speechSynthesis?.cancel();
+        speaking = false;
+        utter = null;
+        setStatus('Muted');
+      } else {
+        setStatus('Idle');
+      }
+    });
+
+    document.querySelectorAll('#avatarSeg button').forEach((b) => {
+      b.addEventListener('click', () => setAvatar(b.dataset.avatar));
+    });
+
+    let last = performance.now();
+    function frame(now) {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      update(now, dt);
+      renderer.render(scene, camera);
+      requestAnimationFrame(frame);
+    }
+
+    window.addEventListener('resize', resize);
+    resize();
+    setAvatar('female');
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
