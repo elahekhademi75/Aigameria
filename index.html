@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#04101c">
-  <meta name="description" content="Aigameria — a living AI core that becomes the image or film it shows.">
-  <title>Aigameria — Morphing AI Core</title>
+  <meta name="theme-color" content="#030a12">
+  <meta name="description" content="Aigameria — chat with the AI core. Text, voice notes, images and video.">
+  <title>Aigameria</title>
   <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body data-state="IDLE">
@@ -42,22 +42,19 @@
     <div id="caption" class="glass caption" aria-live="polite"></div>
 
     <div id="controls" class="glass controls">
-      <div class="row">
-        <div class="seg" id="coreSeg" role="group" aria-label="Core palette">
-          <button type="button" data-preset="tide" class="on">Tide</button>
-          <button type="button" data-preset="dusk">Dusk</button>
-        </div>
-        <select id="lang" aria-label="Speech language">
-          <option value="en-US">English</option>
-          <option value="fa-IR">فارسی</option>
-        </select>
-      </div>
-      <textarea id="text" dir="auto" rows="2" placeholder="Message Aigameria — paste an image or video link…"></textarea>
-      <div class="row actions">
-        <button id="listen" class="action ghost" type="button" aria-pressed="false">Listen</button>
-        <button id="mute" class="action ghost" type="button" aria-pressed="false">Mute</button>
-        <button id="logo" class="action ghost" type="button" aria-pressed="false">Logos</button>
-        <button id="speak" class="action primary" type="button">Speak</button>
+      <div id="attachRow" class="attach" hidden></div>
+      <div class="composer">
+        <label class="icon-btn" for="file" title="Send an image or a video">
+          <span aria-hidden="true">+</span>
+          <span class="sr-only">Send an image or a video</span>
+        </label>
+        <input id="file" type="file" accept="image/*,video/*" multiple hidden>
+        <textarea id="text" dir="auto" rows="1" placeholder="Message…"></textarea>
+        <button id="mic" class="icon-btn" type="button" aria-pressed="false" title="Record a voice note">
+          <span aria-hidden="true">◉</span>
+          <span class="sr-only">Record a voice note</span>
+        </button>
+        <button id="send" class="send" type="button" title="Send">Send</button>
       </div>
     </div>
   </div>

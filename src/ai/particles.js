@@ -12,7 +12,7 @@ export function createParticleSystem({ count = 900, sharedUniforms }) {
     const y = 1 - (i / Math.max(1, count - 1)) * 2;
     const radius = Math.sqrt(Math.max(0, 1 - y * y));
     const theta = golden * i;
-    const shell = 1.18 + Math.pow((i % 97) / 97, 0.7) * 1.15;
+    const shell = 3.0 + Math.pow((i % 97) / 97, 0.7) * 3.0;
     positions[i * 3] = Math.cos(theta) * radius * shell;
     positions[i * 3 + 1] = y * shell;
     positions[i * 3 + 2] = Math.sin(theta) * radius * shell;
@@ -31,6 +31,7 @@ export function createParticleSystem({ count = 900, sharedUniforms }) {
     uMorph: sharedUniforms.uMorph,
     uPrep: sharedUniforms.uPrep,
     uEnergy: sharedUniforms.uEnergy,
+    uPulse: sharedUniforms.uPulse,
     uFrame: sharedUniforms.uFrame,
     uLogo: sharedUniforms.uLogo,
     uLogoCut: sharedUniforms.uLogoCut,

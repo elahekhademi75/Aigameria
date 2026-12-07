@@ -1,21 +1,38 @@
-// Frontend adapter between the chat surface and whatever answers it.
+// The one place the chat is wired to a model.
 //
-// The bundled app has no server: a message is answered by speech synthesis
-// (its original behaviour). If the host page provides
-//   window.AigameriaBackend = { send(text) -> { text, media } }
-// the adapter awaits it and maps the response onto the animation states.
-// A media URL pasted into the message is treated as a media response with
-// the real URL — nothing is fabricated.
+// Nothing is called until you connect an API. Give the page an object with a
+// `send` method, before or after load:
+//
+//   window.AigameriaAPI = {
+//     async send({ text, attachments }) {
+//       // attachments: [{ kind: 'image' | 'video' | 'audio' | 'file',
+//       //                 name, url, file }]
+//       return {
+//         text: 'the answer',
+//         media: { kind: 'image', url: 'https://…' }, // optional
+//       };
+//     },
+//   };
+//
+// The answer may also be a plain string. Everything else in the app — the
+// states, the 3D display, the media frame — follows from what `send` returns.
 
+const URL_PATTERN = /https?:\/\/[^\s"'<>]+/gi;
 const IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif|avif|bmp)(\?|#|$)/i;
 const VIDEO_EXTENSIONS = /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i;
-const URL_PATTERN = /https?:\/\/[^\s"'<>]+/gi;
 
-export class AigameriaAdapter {
-  constructor({ backend = null } = {}) {
-    this.backend = backend;
+export class ChatClient {
+  constructor() {
     this.listeners = new Map();
     this.requestId = 0;
+  }
+
+  get api() {
+    return typeof window !== 'undefined' ? window.AigameriaAPI : null;
+  }
+
+  get connected() {
+    return typeof this.api?.send === 'function';
   }
 
   on(type, listener) {
@@ -29,22 +46,21 @@ export class AigameriaAdapter {
     if (set) for (const listener of [...set]) listener(payload);
   }
 
-  async submit(text) {
+  // Sends a message with its attachments and resolves when the answer is in.
+  async send({ text = '', attachments = [] } = {}) {
     const message = String(text ?? '').trim();
-    if (!message) return;
+    if (!message && !attachments.length) return;
     const id = ++this.requestId;
 
-    this.emit('thinking');
+    if (!this.connected) {
+      this.emit('error', 'No API is connected yet. Add one to start the conversation.');
+      return;
+    }
 
-    // Looked up per request so a host can install its backend after load.
-    const backend = this.backend ?? (typeof window !== 'undefined' ? window.AigameriaBackend : null);
+    this.emit('thinking');
     let response;
     try {
-      if (backend?.send) {
-        response = await withProcessing(this, id, () => backend.send(message));
-      } else {
-        response = await this.localResponse(message);
-      }
+      response = await this.api.send({ text: message, attachments });
     } catch (error) {
       if (id === this.requestId) {
         this.emit('error', error instanceof Error ? error.message : 'The request failed.');
@@ -60,94 +76,39 @@ export class AigameriaAdapter {
     }
     this.emit('response', normalized);
   }
-
-  async localResponse(text) {
-    let media = extractMedia(text);
-    if (!media) {
-      const [first] = text.match(URL_PATTERN) ?? [];
-      const url = first?.replace(/[.,;!?)\]}]+$/, '');
-      if (url && (await this.probeImage(url))) {
-        media = { kind: 'image', url, title: titleFromUrl(url) };
-      }
-    }
-    if (media) {
-      return { text: text.replace(media.url, ' ').replace(/\s+/g, ' ').trim(), media };
-    }
-    return { text, media: null };
-  }
-
-  // A link without an image or video extension counts as media only if the
-  // browser can decode it as an image; otherwise it stays plain text.
-  probeImage(url, timeoutMs = 6000) {
-    return new Promise((resolve) => {
-      const img = new Image();
-      const finish = (ok) => {
-        clearTimeout(timer);
-        img.onload = null;
-        img.onerror = null;
-        resolve(ok);
-      };
-      const timer = setTimeout(() => finish(false), timeoutMs);
-      img.onload = () => finish(true);
-      img.onerror = () => finish(false);
-      img.src = url;
-    });
-  }
-}
-
-function withProcessing(adapter, id, task) {
-  let settled = false;
-  const timer = setTimeout(() => {
-    if (!settled && id === adapter.requestId) adapter.emit('processing');
-  }, 90);
-  return Promise.resolve()
-    .then(task)
-    .finally(() => {
-      settled = true;
-      clearTimeout(timer);
-    });
-}
-
-export function extractMedia(text) {
-  const explicit = text.match(/\b(?:image|img|photo|video|media)\s*[:=]\s*(https?:\/\/\S+)/i);
-  const candidates = explicit ? [explicit[1]] : (text.match(URL_PATTERN) ?? []);
-  for (const raw of candidates) {
-    const url = raw.replace(/[.,;!?)\]}]+$/, '');
-    if (IMAGE_EXTENSIONS.test(url)) {
-      return { kind: 'image', url, title: titleFromUrl(url) };
-    }
-    if (VIDEO_EXTENSIONS.test(url)) {
-      return { kind: 'video', url, title: titleFromUrl(url) };
-    }
-  }
-  return null;
 }
 
 function normalizeResponse(response) {
   if (!response) return null;
-  if (typeof response === 'string') {
-    return { text: response, media: null };
-  }
+  if (typeof response === 'string') return { text: response, media: mediaInText(response) };
   const text = typeof response.text === 'string' ? response.text : '';
-  const raw = response.media ?? null;
+  const raw = response.media ?? mediaInText(text);
   let media = null;
   if (raw && typeof raw.url === 'string') {
-    const kind = raw.kind === 'video' || raw.type === 'video' ? 'video' : 'image';
     media = {
-      kind,
+      kind: raw.kind === 'video' ? 'video' : 'image',
       url: raw.url,
       poster: raw.poster ?? null,
       title: raw.title ?? titleFromUrl(raw.url),
     };
-  } else if (raw === null && !text) {
+  } else if (!text) {
     return null;
   }
   return { text, media };
 }
 
-// A readable title from the file name. Ids and hashes are dropped; when
-// little readable text is left, the host name stands in for the title.
-function titleFromUrl(url) {
+// A link in an answer is shown by the core when it is an image or a video.
+function mediaInText(text) {
+  for (const raw of text.match(URL_PATTERN) ?? []) {
+    const url = raw.replace(/[.,;!?)\]}]+$/, '');
+    if (IMAGE_EXTENSIONS.test(url)) return { kind: 'image', url, title: titleFromUrl(url) };
+    if (VIDEO_EXTENSIONS.test(url)) return { kind: 'video', url, title: titleFromUrl(url) };
+  }
+  return null;
+}
+
+// A readable title from a file name, falling back to the host.
+export function titleFromUrl(url) {
   try {
     const parsed = new URL(url, window.location.href);
     const name = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '');

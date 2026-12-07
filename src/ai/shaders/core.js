@@ -12,6 +12,7 @@ uniform float uAudio;
 uniform float uRound;
 uniform vec3 uFrame;
 uniform float uFlat;
+uniform float uPulse;
 
 const float LOGO_HALF = 0.9;
 
@@ -106,6 +107,7 @@ vec3 coreShape(vec3 dir) {
   float audioWave = 0.5 + 0.5 * sin(dir.y * 7.0 - t * 9.0 + n2 * 2.0);
   r += uEnergy * (0.02 + 0.03 * (0.5 + 0.5 * n2) + uAudio * 0.07 * audioWave);
   r += uPrep * 0.05 * (0.5 + 0.5 * sin(dir.y * 6.0 - t * 5.0));
+  r += uPulse * 0.02;
   vec3 blob = dir * r;
 
   // Superellipsoid display slab. Exponent eases from a soft ellipsoid
@@ -159,6 +161,7 @@ uniform float uPrep;
 uniform float uEnergy;
 uniform float uAudio;
 uniform float uError;
+uniform float uFlat;
 uniform sampler2D uLogoMask;
 uniform sampler2D uLogoBlur;
 uniform float uLogoCut;
@@ -178,6 +181,10 @@ varying float vVein;
 varying float vBlend;
 
 void main() {
+  // In the logo the mark is drawn by the points, so the plate is not drawn at
+  // all once the mark is there: it would hide the points behind a dark slab.
+  if (uFlat > 0.6) discard;
+
   // Cut the logo out of the plate. Outside the logo nothing is drawn, so
   // the background shows through, on both faces of the plate.
   vec2 luv = vFramePos.xy / (2.0 * LOGO_HALF) + 0.5;

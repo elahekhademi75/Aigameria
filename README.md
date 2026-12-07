@@ -1,8 +1,9 @@
 # Aigameria — Morphing AI Core
 
-A living, non-human 3D AI identity. The core is a single indexed icosphere that
-is deformed on the GPU into a rounded display slab, so an image or a film is
-shown *by the AI itself* rather than in a card beside it.
+A living, non-human 3D AI identity: a blue glass body of slow light on black,
+which beats, and which becomes the image or film it is asked to show. While it
+is idle it also takes the shape of the twenty biggest game companies' marks,
+each one drawn in points. It is a chat: text, voice notes, images and video.
 
 ## Run
 
@@ -14,34 +15,51 @@ vendored copy.
 
 ```
 src/
-  main.js                 chat, speech, mic, lightbox, wiring
-  styles.css              shell, media HUD, lightbox
-  chat/aigameria-adapter.js   text/media response adapter
+  main.js                 chat, composer, voice notes, lightbox, wiring
+  styles.css              liquid-glass shell, media HUD, lightbox
+  chat/aigameria-adapter.js   the one place an API is connected
   ai/
     ai-core-scene.js      renderer, camera rig, palette, render loop, perf
     ai-core-geometry.js   indexed icosphere + display extents per aspect
-    shaders/core.js       vertex morph (blob <-> rounded box) + surface shading
-    shaders/particles.js  orbiting particles that settle on the frame edge
+    shaders/core.js       body morph (glass <-> rounded box) + shading
+    shaders/particles.js  the swarm that draws a mark in points
     shaders/media.js      picture/video surface, rounded corners, glare
+    logo-art.js           the twenty marks, drawn once into a mask
+    logo-cycle.js         the idle gallery: one mark at a time
     particles.js          one Points draw call
     media-frame.js        image/video textures, playback, projected HUD rect
     morph-controller.js   phase machine + springs + shader uniforms
     animation-state.js    AIState and subscriptions
     performance.js        adaptive DPR and particle budget
+    pulse.js              the heartbeat the shape, light and particles share
     springs.js            fixed-step springs
-    glare.js, glow.js     generated textures
+    glare.js              generated textures
   ui/media-hud.js         player controls anchored to the 3D frame
 ```
 
-### How the morph works
+### How it is built
 
-Both shapes are radial functions of the same unit direction. The core is
-`dir * (1 + simplex noise)`. The display is the ray/rounded-box hit: the exact
-per-axis extents with an exponential smooth-min, so the corners and edges form
-as the rounding term rises. The vertex shader blends the two and recomputes
-normals by finite differences, so shading is continuous through the whole
-transition. Particles share the same `uFrame` and travel from orbit to the
-frame perimeter. The camera fits the current frame extents with a spring.
+The core is one indexed icosphere whose vertices are directions. Its shape is
+`dir * (1 + simplex noise)`: a blue glass body of slow light, never exactly a
+sphere. The display is the ray/rounded-box hit: the exact per-axis extents with
+an exponential smooth-min, so the corners and edges form as the rounding term
+rises. The vertex shader blends the two and recomputes normals by finite
+differences, so shading is continuous through the whole transition.
+
+The glass is in the fragment shader: layered light inside, a chrome rim, and a
+bezel that flows around the media. The material is solid for both shapes, so
+nothing is rebuilt when it becomes the display.
+
+`logo-cycle.js` is the idle gallery. One mark at a time, for a few seconds,
+drawn by the same swarm: `logo-art.js` holds the twenty biggest game companies'
+current marks (paths from Simple Icons, CC0; Xbox, Nintendo, Epic and Godot are
+drawn as shapes), and the particles sample every point inside the glyph, so the
+mark is a cloud of points and not a plate. The body is hidden while a mark is
+up, and it is always square to the camera.
+
+`pulse.js` is one heartbeat for everything: a double thump followed by a rest.
+Its rate rises with the AI's energy and audio, and the same number swells the
+body, flares the particles and drives the status dot in the interface.
 
 ## States
 
@@ -50,30 +68,31 @@ IMAGE_PREPARATION, MORPHING_TO_IMAGE, IMAGE_DISPLAY, VIDEO_PREPARATION,
 MORPHING_TO_VIDEO, VIDEO_PLAYING, MEDIA_PAUSED, MORPHING_TO_CORE, ERROR`
 
 The state is semantic only; the visual mode (core / preparing / media /
-returning) lives in the morph controller, so speech can pulse the core while a
-film is on the display without tearing the frame down.
+returning) lives in the morph controller.
 
-## Responding with media
+## Connecting an API
 
-A message that contains an image or video URL is answered with that real URL
-(`Aigameria` local responder), which the core morphs to show. A host page can
-also provide a backend:
+Nothing is called until you connect one. The page only needs an object with a
+`send` method, set before or after load:
 
 ```js
-window.AigameriaBackend = {
-  async send(text) {
-    return { text: '…', media: { kind: 'image', url, title } };
-  }
+window.AigameriaAPI = {
+  async send({ text, attachments }) {
+    // attachments: [{ kind: 'image' | 'video' | 'audio' | 'file',
+    //                 name, url, file }]
+    return { text: 'the answer', media: { kind: 'image', url } }; // media optional
+  },
 };
 ```
 
-`window.Aigameria` exposes `submit`, `presentMedia`, `dismissMedia` and
-`setPalette` for the same purpose.
+The answer may also be a plain string. Until one is set, sending says so.
+
+`window.Aigameria` exposes `submit`, `presentMedia` and `dismissMedia` for a
+host page that wants to drive the core directly.
 
 ## Notes and limits
 
-- No server or model is bundled; the repo's original behaviour (speak what you
-  type) is preserved, now with media URLs opening the display.
+- No server or model is bundled.
 - Images and videos must be CORS-enabled to be used as WebGL textures.
 - Video sound starts muted (muted autoplay); the HUD unmutes.
 - WebGL failure falls back to a message; chat and the lightbox keep working.

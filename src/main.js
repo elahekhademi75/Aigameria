@@ -4,31 +4,27 @@ import { MorphController } from './ai/morph-controller.js';
 import { MediaFrame } from './ai/media-frame.js';
 import { AIAnimationState, AIState } from './ai/animation-state.js';
 import { PerformanceManager } from './ai/performance.js';
-import { AigameriaAdapter } from './chat/aigameria-adapter.js';
+import { ChatClient } from './chat/aigameria-adapter.js';
 import { MediaHud } from './ui/media-hud.js';
 import { LogoCycle } from './ai/logo-cycle.js';
 
 THREE.ColorManagement.enabled = false;
 
-const CHARS_PER_SEC = 13;
-const CORE_PRESETS = { tide: { pitch: 1.05 }, dusk: { pitch: 0.92 } };
-
 const stage = document.getElementById('stage');
 const statusText = document.getElementById('statusText');
+const statusEl = document.getElementById('status');
 const captionEl = document.getElementById('caption');
-const controlsEl = document.getElementById('controls');
 const textEl = document.getElementById('text');
-const langSel = document.getElementById('lang');
-const muteBtn = document.getElementById('mute');
-const listenBtn = document.getElementById('listen');
-const speakBtn = document.getElementById('speak');
-const logoBtn = document.getElementById('logo');
+const fileEl = document.getElementById('file');
+const attachRow = document.getElementById('attachRow');
+const micBtn = document.getElementById('mic');
+const sendBtn = document.getElementById('send');
 const lightbox = document.getElementById('lightbox');
 const lightboxInner = document.getElementById('lightboxInner');
 const lightboxClose = document.getElementById('lightboxClose');
 
 const state = new AIAnimationState();
-const adapter = new AigameriaAdapter();
+const chat = new ChatClient();
 
 let scene = null;
 let mediaFrame = null;
@@ -36,17 +32,13 @@ let morph = null;
 let hud = null;
 let logoCycle = null;
 
-let preset = 'tide';
-let muted = false;
-let speaking = false;
-let spokenText = '';
-let anchorIdx = 0;
-let anchorTime = 0;
-let utter = null;
 let mic = null;
+let recorder = null;
+let recording = null;
 let hudFrame = 0;
-let settleTimer = 0;
+let uiFrame = 0;
 let notifyTimer = 0;
+let attachments = [];
 
 // ---------------------------------------------------------------- media layer
 
@@ -63,18 +55,19 @@ function boot() {
       renderer: scene.renderer,
     });
     morph = new MorphController({ scene, mediaFrame, state, reducedMotion: reduced });
+    // The core shows the marks by itself while it is idle.
     logoCycle = new LogoCycle({
       scene,
       particles: scene.particles,
       onChange: (label) => {
-        statusText.textContent = label ? `Logo · ${label}` : state.label;
-        syncLogoButton();
+        if (label) statusText.textContent = label;
+        else statusText.textContent = state.label;
       },
     });
 
     hud = new MediaHud({
       root: document.getElementById('mediaHud'),
-      getUiTop: () => document.getElementById('status').getBoundingClientRect().top,
+      getUiTop: () => statusEl.getBoundingClientRect().top,
       onPlayToggle: () => mediaFrame?.togglePlay(),
       onSeek: (fraction) => mediaFrame?.seek(fraction),
       onMute: () => mediaFrame?.toggleMute(),
@@ -84,10 +77,14 @@ function boot() {
 
     scene.onFrame = (dt) => {
       morph.setMicLevel(mic ? readMic() : 0);
-      morph.update(dt, { speechLevel: speechLevel() });
+      morph.update(dt, { speechLevel: 0 });
+      // The marks are only a thing the idle core does.
+      if (morph.mode !== 'core' || mic || state.current === AIState.THINKING) logoCycle.hold();
       logoCycle.update(dt);
+      if (++uiFrame % 20 === 0) scene.setUiTop(fitTop());
       if (++hudFrame % 2 === 0) hud.sync(mediaFrame.getScreenRect(), mediaFrame.describe());
     };
+    scene.setUiTop(fitTop());
 
     // Tapping the formed image opens the large view.
     stage.addEventListener('click', (event) => {
@@ -114,127 +111,31 @@ function boot() {
 
 // ----------------------------------------------------------------------- chat
 
-// Activity states never overwrite a media display that is still on screen:
-// the display's own state (playing, paused, image) stays until it changes.
 const canShowActivity = () => !mic && (!morph || morph.mode === 'core');
 
-adapter.on('thinking', () => {
+chat.on('thinking', () => {
   if (canShowActivity()) state.set(AIState.THINKING);
 });
-adapter.on('processing', () => {
-  if (canShowActivity()) state.set(AIState.PROCESSING);
-});
-adapter.on('response', async (response) => {
-  if (logoCycle?.isOn) logoCycle.stop();
+chat.on('response', async (response) => {
   if (response.media) {
-    if (response.text) captionEl.textContent = response.text;
-    else {
-      captionEl.textContent = '';
-      captionEl.classList.remove('is-note');
-    }
-    if (morph) {
-      await morph.presentMedia(response.media);
-    } else {
-      openLightbox(response.media);
-    }
-    if (response.text) speak(response.text);
+    captionEl.textContent = response.text || '';
+    captionEl.classList.toggle('is-note', false);
+    if (morph) await morph.presentMedia(response.media);
+    else openLightbox(response.media);
     return;
   }
-  if (response.text) speak(response.text);
-  else settleIdle();
-});
-adapter.on('error', (message) => {
-  if (morph) morph.fail(message);
-  else {
-    state.set(AIState.ERROR, { message });
-    notify(message);
-  }
-});
-
-function submit() {
-  const text = textEl.value.trim();
-  if (!text) return;
-  textEl.value = '';
-  adapter.submit(text);
-}
-
-speakBtn.addEventListener('click', submit);
-textEl.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-    event.preventDefault();
-    submit();
-  }
-});
-
-// --------------------------------------------------------------------- speech
-
-function openFor(ch) {
-  if (!ch || /[\s.,;:!?'"()\-،؛؟]/.test(ch)) return 0;
-  if (/[aeiou]|[اآوی]/i.test(ch)) return 0.9;
-  if (/[bmpf]/i.test(ch)) return 0.06;
-  return 0.4;
-}
-
-function speechLevel() {
-  if (!speaking || !spokenText) return 0;
-  const idx = Math.min(
-    spokenText.length - 1,
-    Math.floor(anchorIdx + ((performance.now() - anchorTime) / 1000) * CHARS_PER_SEC),
-  );
-  return 0.22 + openFor(spokenText[idx]) * 0.5;
-}
-
-function speak(text) {
-  const clean = String(text ?? '').trim();
-  if (!clean) return;
-  captionEl.classList.remove('is-note');
-  captionEl.textContent = clean;
-  clearTimeout(settleTimer);
-
-  if (!('speechSynthesis' in window)) {
+  if (response.text) {
+    captionEl.classList.remove('is-note');
+    captionEl.textContent = response.text;
     state.set(AIState.TEXT_RESPONSE);
-    settleTimer = setTimeout(settleIdle, 1600);
-    return;
-  }
-
-  window.speechSynthesis.cancel();
-  speaking = false;
-  if (muted) {
-    state.set(AIState.TEXT_RESPONSE);
-    settleTimer = setTimeout(settleIdle, 1200);
-    return;
-  }
-
-  spokenText = clean;
-  const utterance = new SpeechSynthesisUtterance(clean);
-  utterance.lang = langSel.value;
-  utterance.rate = 1;
-  utterance.pitch = CORE_PRESETS[preset]?.pitch ?? 1;
-
-  utterance.onstart = () => {
-    if (utter !== utterance) return;
-    speaking = true;
-    anchorIdx = 0;
-    anchorTime = performance.now();
-    state.set(AIState.SPEAKING);
-  };
-  utterance.onboundary = (event) => {
-    if (utter !== utterance || event.name !== 'word') return;
-    anchorIdx = event.charIndex;
-    anchorTime = performance.now();
-  };
-  const done = () => {
-    if (utter !== utterance) return;
-    speaking = false;
+  } else {
     settleIdle();
-  };
-  utterance.onend = done;
-  utterance.onerror = done;
-
-  utter = utterance;
-  window.speechSynthesis.speak(utterance);
-  state.set(AIState.TEXT_RESPONSE);
-}
+  }
+});
+chat.on('error', (message) => {
+  if (morph && morph.mode === 'core') state.set(AIState.ERROR, { message });
+  notify(message);
+});
 
 function settleIdle() {
   if (mic) {
@@ -253,27 +154,106 @@ function settleIdle() {
   state.set(AIState.IDLE);
 }
 
-muteBtn.addEventListener('click', () => {
-  muted = !muted;
-  muteBtn.textContent = muted ? 'Unmute' : 'Mute';
-  muteBtn.setAttribute('aria-pressed', String(muted));
-  if (muted) {
-    window.speechSynthesis?.cancel();
-    speaking = false;
-    utter = null;
-    settleIdle();
+function sendMessage() {
+  const text = textEl.value.trim();
+  if (!text && !attachments.length) return;
+
+  // An image or a film is shown by the core itself, so it becomes the media.
+  const media = attachments.find((a) => a.kind === 'image' || a.kind === 'video');
+  if (media && morph && morph.mode === 'core') morph.presentMedia(media);
+
+  textEl.value = '';
+  textEl.style.height = '';
+  const sent = attachments;
+  clearAttachments();
+  chat.send({ text, attachments: sent });
+}
+
+sendBtn.addEventListener('click', sendMessage);
+textEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    sendMessage();
   }
 });
+textEl.addEventListener('input', () => {
+  textEl.style.height = 'auto';
+  textEl.style.height = `${Math.min(140, textEl.scrollHeight)}px`;
+});
+
+// ----------------------------------------------------------------- attachments
+
+fileEl.addEventListener('change', () => {
+  for (const file of fileEl.files ?? []) addAttachment(file);
+  fileEl.value = '';
+});
+
+function addAttachment(file) {
+  const kind = file.type.startsWith('image/')
+    ? 'image'
+    : file.type.startsWith('video/')
+      ? 'video'
+      : file.type.startsWith('audio/')
+        ? 'audio'
+        : 'file';
+  attachments.push({ kind, name: file.name, url: URL.createObjectURL(file), file });
+  renderAttachments();
+}
+
+function clearAttachments() {
+  for (const item of attachments) {
+    if (item.file) URL.revokeObjectURL(item.url);
+  }
+  attachments = [];
+  renderAttachments();
+}
+
+function renderAttachments() {
+  attachRow.replaceChildren();
+  attachRow.hidden = attachments.length === 0;
+  attachments.forEach((item, index) => {
+    const chip = document.createElement('div');
+    chip.className = 'chip';
+    chip.dataset.kind = item.kind;
+    if (item.kind === 'image') {
+      const img = document.createElement('img');
+      img.src = item.url;
+      img.alt = '';
+      chip.appendChild(img);
+    } else {
+      const tag = document.createElement('span');
+      tag.className = 'chip-tag';
+      tag.textContent = item.kind === 'video' ? 'Video' : item.kind === 'audio' ? 'Voice' : 'File';
+      chip.appendChild(tag);
+    }
+    const name = document.createElement('span');
+    name.className = 'chip-name';
+    name.textContent = item.name;
+    chip.appendChild(name);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'chip-x';
+    remove.setAttribute('aria-label', `Remove ${item.name}`);
+    remove.textContent = '×';
+    remove.addEventListener('click', () => {
+      if (item.file) URL.revokeObjectURL(item.url);
+      attachments.splice(index, 1);
+      renderAttachments();
+    });
+    chip.appendChild(remove);
+    attachRow.appendChild(chip);
+  });
+}
 
 // ------------------------------------------------------------------ microphone
 
 async function toggleMic() {
-  if (mic) {
-    stopMic();
+  if (recording) {
+    stopRecording(true);
     return;
   }
-  if (!navigator.mediaDevices?.getUserMedia) {
-    notify('Microphone is not available in this browser.');
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    notify('Voice notes are not available in this browser.');
     return;
   }
   try {
@@ -286,24 +266,46 @@ async function toggleMic() {
     analyser.smoothingTimeConstant = 0.6;
     source.connect(analyser);
     mic = { stream, context, analyser, data: new Uint8Array(analyser.fftSize) };
-    listenBtn.classList.add('is-on');
-    listenBtn.setAttribute('aria-pressed', 'true');
     if (context.state === 'suspended') context.resume().catch(() => {});
+
+    const chunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (event) => {
+      if (event.data?.size) chunks.push(event.data);
+    };
+    recorder.onstop = () => {
+      const type = recorder?.mimeType || 'audio/webm';
+      const blob = new Blob(chunks, { type });
+      if (blob.size) {
+        const file = new File([blob], `voice-${Date.now()}.webm`, { type });
+        addAttachment(file);
+      }
+      recorder = null;
+    };
+    recorder.start();
+    recording = { started: performance.now() };
+
+    micBtn.classList.add('is-on');
+    micBtn.setAttribute('aria-pressed', 'true');
     state.set(AIState.LISTENING);
   } catch {
     notify('Microphone access was not granted.');
   }
 }
 
-function stopMic() {
-  if (!mic) return;
-  mic.stream.getTracks().forEach((track) => track.stop());
-  mic.context.close().catch(() => {});
-  mic = null;
-  listenBtn.classList.remove('is-on');
-  listenBtn.setAttribute('aria-pressed', 'false');
-  if (morph?.mode === 'media') state.set(morph.displayState());
-  else state.set(AIState.IDLE);
+function stopRecording(send) {
+  if (recorder && recorder.state !== 'inactive') recorder.stop();
+  if (mic) {
+    mic.stream.getTracks().forEach((track) => track.stop());
+    mic.context.close().catch(() => {});
+    mic = null;
+  }
+  recording = null;
+  micBtn.classList.remove('is-on');
+  micBtn.setAttribute('aria-pressed', 'false');
+  settleIdle();
+  // The note lands in the attachments a moment later, so it is sent then.
+  if (send) setTimeout(sendMessage, 260);
 }
 
 function readMic() {
@@ -317,31 +319,17 @@ function readMic() {
   return Math.min(1, Math.sqrt(sum / mic.data.length) * 3.6);
 }
 
-listenBtn.addEventListener('click', toggleMic);
-
-// ------------------------------------------------------------------------ logos
-
-function syncLogoButton() {
-  if (!logoBtn) return;
-  const on = !!logoCycle?.isOn;
-  logoBtn.classList.toggle('is-on', on);
-  logoBtn.setAttribute('aria-pressed', String(on));
-  logoBtn.textContent = on ? 'Core' : 'Logos';
-}
-
-function toggleLogos() {
-  if (!logoCycle) return;
-  if (!logoCycle.isOn && morph && (morph.mode !== 'core' || morph.phase !== 'idle')) {
-    notify('Close the media first to show logos.');
-    return;
-  }
-  if (logoCycle.isOn) logoCycle.stop();
-  else logoCycle.start();
-}
-
-logoBtn.addEventListener('click', toggleLogos);
+micBtn.addEventListener('click', toggleMic);
 
 // -------------------------------------------------------------------- lightbox
+
+// The fraction of the screen above the status pill: the room the core may
+// use, so it is centred above the chat instead of under it.
+function fitTop() {
+  const height = window.innerHeight || 1;
+  const top = statusEl ? statusEl.getBoundingClientRect().top : height * 0.62;
+  return top > 0 ? top / height : 0.62;
+}
 
 function openLightbox(asset) {
   if (!asset?.url) return;
@@ -405,16 +393,6 @@ document.addEventListener('keydown', (event) => {
 
 // ------------------------------------------------------------------- interface
 
-document.querySelectorAll('#coreSeg button').forEach((button) => {
-  button.addEventListener('click', () => {
-    preset = button.dataset.preset;
-    document.querySelectorAll('#coreSeg button').forEach((other) => {
-      other.classList.toggle('on', other === button);
-    });
-    scene?.setPalette(preset);
-  });
-});
-
 window.addEventListener(
   'pointermove',
   (event) => {
@@ -433,6 +411,7 @@ function notify(message) {
 }
 
 state.subscribe((event) => {
+  if (logoCycle?.isOn) return;
   statusText.textContent = state.label;
   document.body.dataset.state = event.state;
   if (event.state === AIState.ERROR && event.detail?.message) notify(event.detail.message);
@@ -441,18 +420,13 @@ state.subscribe((event) => {
 document.body.dataset.state = state.current;
 statusText.textContent = state.label;
 
-// A small integration surface: a host page or backend can push real media
-// into the core without knowing anything about Three.js.
+// A small integration surface for a host page: send a message, or push media
+// into the core, without knowing anything about Three.js.
 window.Aigameria = {
   state,
-  submit: (text) => adapter.submit(text),
-  sendText: (text) => speak(text),
-  presentMedia: (media) => {
-    logoCycle?.stop();
-    return morph?.presentMedia(media) ?? Promise.resolve(false);
-  },
+  submit: (text) => chat.send({ text, attachments: [] }),
+  presentMedia: (media) => morph?.presentMedia(media) ?? Promise.resolve(false),
   dismissMedia: () => morph?.dismiss(),
-  setPalette: (name) => scene?.setPalette(name),
 };
 
 boot();

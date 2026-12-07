@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import { createIcosphere } from './ai-core-geometry.js';
 import { coreVertexShader, coreFragmentShader } from './shaders/core.js';
 import { createParticleSystem } from './particles.js';
-import { createGlowTexture } from './glow.js';
 import { Spring } from './springs.js';
+import { Pulse } from './pulse.js';
 
 THREE.ColorManagement.enabled = false;
 
+// Two moods of the same body: the core in tide blue, and in dusk violet.
 const PALETTES = {
   tide: { deep: 0x04131f, mid: 0x0a4b80, high: 0x64e4ff, rim: 0x3fd0ff, particle: 0x9fe9ff },
   dusk: { deep: 0x0e0a1d, mid: 0x3a2a78, high: 0xc2a4ff, rim: 0x8f7bff, particle: 0xd6caff },
@@ -23,6 +24,10 @@ export class AICoreScene {
     this.raf = 0;
     this.last = 0;
     this.compact = false;
+    this.framed = false;
+    this.logoMode = false;
+    this.uiTop = 0.58;
+    this.pulse = new Pulse({ bpm: 72 });
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -51,6 +56,7 @@ export class AICoreScene {
       uRound: { value: 0 },
       uEnergy: { value: 0.15 },
       uAudio: { value: 0 },
+      uPulse: { value: 0 },
       uError: { value: 0 },
       uLogo: { value: 0 },
       uFlat: { value: 0 },
@@ -80,24 +86,11 @@ export class AICoreScene {
     this.coreMesh.frustumCulled = false;
     this.coreGroup.add(this.coreMesh);
 
-    this.particles = createParticleSystem({ count: 900, sharedUniforms: this.uniforms });
-    this.particles.setCount(this.performance ? this.performance.particles : 900);
+    // The swarm is dense enough to draw a whole mark in points; at rest only
+    // a small part of it drifts around the core.
+    this.particles = createParticleSystem({ count: 4200, sharedUniforms: this.uniforms });
+    this.particles.setCount(this.performance ? Math.min(this.performance.particles, 160) : 160);
     this.coreGroup.add(this.particles.points);
-
-    this.glowTexture = createGlowTexture();
-    this.glowMaterial = new THREE.SpriteMaterial({
-      map: this.glowTexture,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      depthTest: true,
-      opacity: 0.5,
-      color: PALETTES.tide.rim,
-    });
-    this.glow = new THREE.Sprite(this.glowMaterial);
-    this.glow.scale.set(6, 6, 1);
-    this.glow.position.set(0, 0, -2);
-    this.scene.add(this.glow);
 
     this.paletteTarget = {
       deep: new THREE.Color(),
@@ -131,6 +124,18 @@ export class AICoreScene {
     this.pointer.targetY = Math.max(-1, Math.min(1, ny));
   }
 
+  // How much of the screen the body may use, above the chat and its controls.
+  setUiTop(fraction) {
+    this.uiTop = Math.max(0.3, Math.min(0.92, fraction));
+  }
+
+  // In the logo the whole swarm gathers and draws the mark in points.
+  setLogoMode(on) {
+    this.logoMode = !!on;
+    const idle = this.performance ? Math.min(this.performance.particles, 160) : 160;
+    this.particles.setCount(on ? this.particles.count : idle);
+  }
+
   setPalette(name, immediate = false) {
     const palette = PALETTES[name] ?? PALETTES.tide;
     this.paletteName = PALETTES[name] ? name : 'tide';
@@ -161,7 +166,9 @@ export class AICoreScene {
   applyQuality() {
     if (!this.performance) return;
     this.renderer.setPixelRatio(this.performance.dpr);
-    this.particles.setCount(this.performance.particles);
+    // A quality drop must not thin a mark that is being drawn in points: the
+    // logo keeps its whole swarm, and the idle count is restored after it.
+    if (!this.logoMode) this.particles.setCount(this.performance.particles);
     this.resize();
   }
 
@@ -195,11 +202,15 @@ export class AICoreScene {
 
     this.time += dt * this.timeScale;
     this.uniforms.uTime.value = this.time;
+    this.uniforms.uPulse.value = this.pulse.step(dt, {
+      energy: this.uniforms.uEnergy.value,
+      audio: this.uniforms.uAudio.value,
+      reducedMotion: this.reducedMotion,
+    });
 
     this.updatePointer(dt);
     this.updatePalette(dt);
     this.updateCamera(dt);
-    this.updateGlow();
 
     this.renderer.render(this.scene, this.camera);
 
@@ -217,8 +228,11 @@ export class AICoreScene {
     this.rotX.step(dt, -this.pointer.y * 0.1 * sway);
 
     const t = this.time;
-    this.coreGroup.rotation.y = this.rotY.value + Math.sin(t * 0.17) * 0.05 * sway;
-    this.coreGroup.rotation.x = this.rotX.value + Math.sin(t * 0.12 + 1.3) * 0.018 * sway;
+    // A mark is a flat sign, so it is always shown square to the camera: the
+    // sway and the pointer's lean fade out as the plate comes up.
+    const sign = 1 - THREE.MathUtils.smoothstep(this.uniforms.uFlat.value, 0.05, 0.4);
+    this.coreGroup.rotation.y = (this.rotY.value + Math.sin(t * 0.17) * 0.05 * sway) * sign;
+    this.coreGroup.rotation.x = (this.rotX.value + Math.sin(t * 0.12 + 1.3) * 0.018 * sway) * sign;
 
     this.uniforms.uLightKey.value
       .set(-0.5 + this.pointer.x * 0.45, 0.72 + this.pointer.y * 0.22, 0.62)
@@ -244,26 +258,34 @@ export class AICoreScene {
     const half = u.uFrame.value;
     const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const aspect = Math.max(0.3, this.camera.aspect);
-    const padY = 0.55;
+    // The chat and its controls hold the bottom of the screen, so the body is
+    // fitted into the part above them, and centred in it at every size.
+    const freeH = Math.max(0.3, Math.min(0.92, this.uiTop));
+    const padY = 0.42;
     const padX = 0.28;
 
-    const frameDist = Math.max((half.y + padY) / tanHalf, (half.x + padX) / (tanHalf * aspect)) * 1.08;
-    const coreDist = Math.max((1.1 + 0.42) / tanHalf, (1.1 + 0.22) / (tanHalf * aspect)) * 1.1;
+    const frameDist = Math.max(
+      (half.y + padY) / (tanHalf * freeH),
+      (half.x + padX) / (tanHalf * aspect),
+    ) * 1.06;
+    const coreHalf = 1.1;
+    const coreDist = Math.max(
+      coreHalf / (0.78 * tanHalf * freeH),
+      coreHalf / (0.68 * tanHalf * aspect),
+    );
     const blend = THREE.MathUtils.smoothstep(morph, 0.02, 0.85);
 
-    this.distance.step(dt, coreDist + (frameDist - coreDist) * blend);
+    const target = coreDist + (frameDist - coreDist) * blend;
+    // The very first frame is framed at once, so the body never starts
+    // oversized and eases down while the spring catches up.
+    if (this.framed) this.distance.step(dt, target);
+    else {
+      this.distance.snap(target);
+      this.framed = true;
+    }
     this.camera.position.set(0, 0, this.distance.value);
-    const lift = -0.08 * this.distance.value;
+    const lift = -this.distance.value * tanHalf * (1 - freeH);
     this.camera.lookAt(0, lift, 0);
-  }
-
-  updateGlow() {
-    const energy = this.uniforms.uEnergy.value;
-    const morph = this.uniforms.uMorph.value;
-    this.glowMaterial.opacity = (0.1 + energy * 0.12) * (1 - morph * 0.6);
-    this.glowMaterial.color.copy(this.uniforms.uRim.value);
-    const scale = 4.6 + energy * 0.8 + morph * 0.6;
-    this.glow.scale.set(scale, scale, 1);
   }
 
   dispose() {
@@ -274,8 +296,6 @@ export class AICoreScene {
     this.geometry.dispose();
     this.material.dispose();
     this.particles.dispose();
-    this.glowTexture.dispose();
-    this.glowMaterial.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
